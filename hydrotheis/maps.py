@@ -424,7 +424,7 @@ def draw_locator(ax, extent, region):
                                zorder=5))
     ax.set_xlim(w, e)
     ax.set_ylim(s, n)
-    ax.set_aspect(1.0 / max(math.cos(math.radians(0.5 * (s + n))), 0.05), adjustable='datalim')
+    ax.set_aspect(1.0 / max(math.cos(math.radians(0.5 * (s + n))), 0.05), adjustable='box', anchor='NW')
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_xlabel('')
