@@ -1,0 +1,8 @@
+[theme]
+# dark theme, red highlight: the same look as the other apps in the suite
+base = "dark"
+primaryColor = "#FF4B4B"
+
+[browser]
+# no usage statistics
+gatherUsageStats = false
