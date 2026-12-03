@@ -54,7 +54,7 @@ MAIN = 'Large main map, smaller percentile maps beside it'
 ROW = 'Three equal maps, side by side'
 STACK = 'Three equal maps, stacked'
 LAYOUTS = [MAIN, ROW, STACK]
-LOCATOR = ['Country', 'State or province', 'Off']
+LOCATOR = ['Country', 'State or province', 'Set by hand', 'Off']
 LOCATOR_RED = '#CC004C'
 
 
@@ -357,12 +357,19 @@ def colour_norm(levels, cmap_name, negative=False):
 
 
 # %% locator map
-def locator_region(extent, level='Country'):
-    # (west, east, south, north) of the country (or state) part that holds the middle of the map, a
-    # little padded. Falls back to a box 12 times the size of the map if the middle is not on land
-    from shapely.geometry import Point, box
+def locator_region(extent, level='Country', bounds=None):
+    # (west, east, south, north) for the locator map.
+    # bounds: set by hand (west, east, south, north in degrees); used as given, widened only to hold the map.
+    # Otherwise the country (or state) that holds the middle of the map: its main landmass plus any other part
+    # that is at least 0.5% of its area and lies near it (so Tasmania stays with Australia, but Alaska is not
+    # drawn with the lower 48), a little padded. Falls back to a box 12 times the size of the map if the
+    # middle of the map is not on land
+    from shapely.geometry import Point
     w, e, s, n = extent
     cx, cy = 0.5 * (w + e), 0.5 * (s + n)
+    if bounds is not None:
+        rw_, re_, rs, rn = bounds
+        return (max(min(rw_, w), -180.0), min(max(re_, e), 180.0), max(min(rs, s), -89.9), min(max(rn, n), 89.9))
     want = 'country' if level == 'Country' else 'state'
     region = None
     try:
@@ -370,13 +377,20 @@ def locator_region(extent, level='Country'):
         ne = ne[ne['level'] == want]
         pt = Point(cx, cy)
         for geom in ne.geometry:
-            parts = getattr(geom, 'geoms', [geom])
-            for part in parts:
-                if part.contains(pt):
-                    region = part.bounds
-                    break
-            if region:
-                break
+            parts = list(getattr(geom, 'geoms', [geom]))
+            home = next((p for p in parts if p.contains(pt)), None)
+            if home is None:
+                continue
+            x0, y0, x1, y1 = home.bounds
+            dx, dy = 0.25 * (x1 - x0), 0.25 * (y1 - y0)
+            for p in parts:
+                if p is home or p.area < 0.005 * home.area:
+                    continue
+                px0, py0, px1, py1 = p.bounds
+                if px1 >= x0 - dx and px0 <= x1 + dx and py1 >= y0 - dy and py0 <= y1 + dy:
+                    x0, y0, x1, y1 = min(x0, px0), min(y0, py0), max(x1, px1), max(y1, py1)
+            region = (x0, y0, x1, y1)
+            break
     except Exception:
         region = None
     if region is None:
@@ -384,7 +398,6 @@ def locator_region(extent, level='Country'):
         rw_, rs, re_, rn = cx - half_x, cy - half_y, cx + half_x, cy + half_y
     else:
         rw_, rs, re_, rn = region
-        # always include the map itself
         rw_, rs, re_, rn = min(rw_, w), min(rs, s), max(re_, e), max(rn, n)
     px, py = 0.06 * (re_ - rw_), 0.06 * (rn - rs)
     return (max(rw_ - px, -180.0), min(re_ + px, 180.0), max(rs - py, -89.9), min(rn + py, 89.9))
@@ -627,7 +640,8 @@ def drawdown_figure(main, frame, X, Y, levels, low=None, high=None, titles=('Inp
                     dd_unit='m', dd_factor=1.0, cmap_name='YlOrRd', basemap=None, bores=(), lines=(), towns=None,
                     polys=(), alpha=0.65, layout=MAIN, locator='Country', scale_corner='Bottom right',
                     north_corner='Top right', labels=False, credit='', contour_labels=True, width_cm=18.0,
-                    marker_size=12, letters=None, letters_pos=None):
+                    marker_size=12, letters=None, letters_pos=None, locator_bounds=None):
+    # locator_bounds: (west, east, south, north) in degrees for the locator map when it is set by hand
     # main: the map for the input T and S (2D, metres); low and high: the percentile maps, or None.
     # The main map comes first in every layout. Returns the figure; fig._panels holds the map axes
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -640,8 +654,10 @@ def drawdown_figure(main, frame, X, Y, levels, low=None, high=None, titles=('Inp
     dark = basemap is not None
     fg, bg = ('white', 'black') if dark else ('black', 'white')
     uncertain = low is not None and high is not None
-    use_locator = geo and locator in ('Country', 'State or province')
-    region = locator_region(extent, locator) if use_locator else None
+    use_locator = geo and locator in ('Country', 'State or province', 'Set by hand')
+    region = None
+    if use_locator:
+        region = locator_region(extent, locator, locator_bounds if locator == 'Set by hand' else None)
 
     fields = [main] + ([low, high] if uncertain else [])
     lv = [v * dd_factor for v in levels]

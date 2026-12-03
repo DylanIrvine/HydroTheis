@@ -922,7 +922,28 @@ with st.expander('**Map display options** (background, colours, contours, layout
     c1.selectbox('Layout', maps.LAYOUTS, key='map_layout', disabled=not uncertain,
                  help='With uncertainty: the middle map large with the percentile maps beside it, or three equal maps.')
     c2.selectbox('Locator map', maps.LOCATOR if geo else ['Off'], key='map_locator',
-                 help='A small map of the country (or state) with the map extent marked.')
+                 help='A small map of the country (or state) with the map extent marked, or an extent you set.')
+    if geo and ss.get('map_locator') == 'Set by hand':
+        st.caption('Extent of the locator map in decimal degrees. It is widened if needed to hold the map.')
+        try:
+            auto_r = maps.locator_region(maps.plot_extent(frame, *engine.make_grid(*map_box_calc(), 20)[2:4]),
+                                         'Country')
+        except Exception:
+            auto_r = (cx_in - 10, cx_in + 10, cy_in - 10, cy_in + 10) if mode == coords.DEGREES else (-180, 180, -60, 80)
+        c1, c2, c3, c4 = st.columns(4)
+        loc_bounds = (c1.number_input('West (longitude)', value=round(auto_r[0], 2), min_value=-180.0, max_value=180.0,
+                                      format='%.2f', key='loc_w'),
+                      c2.number_input('East (longitude)', value=round(auto_r[1], 2), min_value=-180.0, max_value=180.0,
+                                      format='%.2f', key='loc_e'),
+                      c3.number_input('South (latitude)', value=round(auto_r[2], 2), min_value=-90.0, max_value=90.0,
+                                      format='%.2f', key='loc_s'),
+                      c4.number_input('North (latitude)', value=round(auto_r[3], 2), min_value=-90.0, max_value=90.0,
+                                      format='%.2f', key='loc_n'))
+        if not (loc_bounds[1] > loc_bounds[0] and loc_bounds[3] > loc_bounds[2]):
+            st.warning('The locator extent is empty: east must be greater than west and north greater than south. '
+                       'The automatic country extent is used instead.')
+            loc_bounds = None
+        ss['_loc_bounds'] = loc_bounds
     c1, c2, c3 = st.columns(3)
     c1.selectbox('Scale bar', maps.CORNERS, index=3, key='map_scale')
     c2.selectbox('North arrow', maps.CORNERS, index=1, key='map_north')
@@ -1015,7 +1036,9 @@ if map_ok:
                                    scale_corner=ss.get('map_scale', 'Bottom right'),
                                    north_corner=ss.get('map_north', 'Top right'),
                                    labels=ss.get('map_labels', False), credit=credit,
-                                   letters=letters, letters_pos=letters_pos)
+                                   letters=letters, letters_pos=letters_pos,
+                                   locator_bounds=ss.get('_loc_bounds') if ss.get('map_locator') == 'Set by hand'
+                                   else None)
         show(fig, f'{prefix}_maps')
     except Exception as exc:
         st.error(f'The map could not be drawn: {type(exc).__name__}: {exc}')
