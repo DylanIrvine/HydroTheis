@@ -50,7 +50,12 @@ _VECTOR = ('.shp', '.gpkg', '.geojson', '.json', '.kml')
 NORTH_SIZE = 11
 
 COLOURMAPS = ['YlOrRd', 'magma_r', 'viridis_r', 'Blues', 'cividis_r', 'Oranges']
-LAYOUTS = ['Side by side', 'Stacked']
+MAIN = 'Large main map, smaller percentile maps beside it'
+ROW = 'Three equal maps, side by side'
+STACK = 'Three equal maps, stacked'
+LAYOUTS = [MAIN, ROW, STACK]
+LOCATOR = ['Country', 'State or province', 'Off']
+LOCATOR_RED = '#CC004C'
 
 
 class MapError(ValueError):
@@ -351,184 +356,365 @@ def colour_norm(levels, cmap_name, negative=False):
     return lv, cmap, mcolors.BoundaryNorm(bounds, cmap.N)
 
 
-# %% the maps
-def drawdown_maps(fields, titles, frame, X, Y, levels, dd_unit='m', dd_factor=1.0, cmap_name='YlOrRd',
-                  basemap=None, bores=(), lines=(), towns=None, polys=(), alpha=0.65, layout='Side by side',
-                  scale_corner='Bottom right', north_corner='Top right', labels=False, credit='',
-                  contour_labels=True, width_cm=18.0, marker_size=12):
-    # fields: list of 2D drawdown arrays (m) on the grid X, Y (calculation metres)
-    # bores: list of (name, x, y) in calculation metres; lines: boundaries.Line objects
-    # basemap: (image, (w, e, s, n)) or None
-    n = len(fields)
-    geo = frame.geographic
-    if geo:
-        A, B = frame.to_lonlat(X, Y)
+# %% locator map
+def locator_region(extent, level='Country'):
+    # (west, east, south, north) of the country (or state) part that holds the middle of the map, a
+    # little padded. Falls back to a box 12 times the size of the map if the middle is not on land
+    from shapely.geometry import Point, box
+    w, e, s, n = extent
+    cx, cy = 0.5 * (w + e), 0.5 * (s + n)
+    want = 'country' if level == 'Country' else 'state'
+    region = None
+    try:
+        ne = natural_earth((cx - 0.01, cx + 0.01, cy - 0.01, cy + 0.01))
+        ne = ne[ne['level'] == want]
+        pt = Point(cx, cy)
+        for geom in ne.geometry:
+            parts = getattr(geom, 'geoms', [geom])
+            for part in parts:
+                if part.contains(pt):
+                    region = part.bounds
+                    break
+            if region:
+                break
+    except Exception:
+        region = None
+    if region is None:
+        half_x, half_y = 6 * (e - w), 6 * (n - s)
+        rw_, rs, re_, rn = cx - half_x, cy - half_y, cx + half_x, cy + half_y
     else:
-        A, B = frame.from_calc(X, Y)
+        rw_, rs, re_, rn = region
+        # always include the map itself
+        rw_, rs, re_, rn = min(rw_, w), min(rs, s), max(re_, e), max(rn, n)
+    px, py = 0.06 * (re_ - rw_), 0.06 * (rn - rs)
+    return (max(rw_ - px, -180.0), min(re_ + px, 180.0), max(rs - py, -89.9), min(rn + py, 89.9))
+
+
+def draw_locator(ax, extent, region):
+    # land in grey with state lines, the map extent as a red box (or a red square if too small to see)
+    w, e, s, n = region
+    ne = natural_earth(region)
+    land = ne[ne['level'] == 'country']
+    states = ne[ne['level'] == 'state']
+    ax.set_facecolor('#EAF2F8')
+    if len(land):
+        land.plot(ax=ax, facecolor='0.9', edgecolor='0.45', linewidth=0.3, aspect=None, zorder=1)
+    if len(states):
+        states.plot(ax=ax, facecolor='none', edgecolor='0.62', linewidth=0.25, aspect=None, zorder=2)
+    mw, me, ms, mn = extent
+    from matplotlib.patches import Rectangle
+    if (me - mw) < 0.04 * (e - w):
+        ax.plot([0.5 * (mw + me)], [0.5 * (ms + mn)], marker='s', ms=4, mfc='none', mec=LOCATOR_RED, mew=1.2,
+                zorder=5)
+    else:
+        ax.add_patch(Rectangle((mw, ms), me - mw, mn - ms, facecolor='none', edgecolor=LOCATOR_RED, linewidth=1.0,
+                               zorder=5))
+    ax.set_xlim(w, e)
+    ax.set_ylim(s, n)
+    ax.set_aspect(1.0 / max(math.cos(math.radians(0.5 * (s + n))), 0.05), adjustable='datalim')
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.set_xlabel('')
+    ax.set_ylabel('')
+    for sp in ax.spines.values():
+        sp.set_visible(True)
+        sp.set_linewidth(0.6)
+
+
+# %% one map panel
+def _panel(ax, F, A, B, extent, frame, X, Y, style, small=False, first=False, ylabels=True, xlabels=True):
+    st = style
+    w, e, s, nn = extent
+    geo = frame.geographic
+    if st['basemap'] is not None:
+        img, (iw, ie, is_, in_) = st['basemap']
+        ax.imshow(img, extent=(iw, ie, is_, in_), origin='upper', aspect='auto', interpolation='bilinear', zorder=0)
+    elif geo and extent_width_km(extent) > 100:
+        ne = natural_earth(extent)
+        if len(ne):
+            ne.plot(ax=ax, facecolor='none', edgecolor='0.7', linewidth=0.4, aspect=None, zorder=1)
+    Fm = np.ma.masked_invalid(F)
+    bounds, cmap, norm = st['bounds'], st['cmap'], st['norm']
+    if np.isfinite(np.nanmax(F)) if np.size(F) else False:
+        if st['has_neg']:
+            ax.contourf(A, B, Fm, levels=bounds, cmap=cmap, norm=norm, alpha=st['alpha'], extend='both', zorder=2)
+        else:
+            ax.contourf(A, B, Fm, levels=bounds + [max(float(np.nanmax(F)), bounds[-1]) * 2 + 1], cmap=cmap,
+                        norm=norm, alpha=st['alpha'], zorder=2)
+        try:
+            cs = ax.contour(A, B, Fm, levels=sorted(set(bounds)), colors=st['line_col'],
+                            linewidths=0.4 if small else 0.5, zorder=3)
+            if st['contour_labels'] and any(len(sg) for sg in cs.allsegs):
+                txt = ax.clabel(cs, fmt=lambda v: f"{v / st['dd_factor']:g}", fontsize=5 if small else 6,
+                                inline=True, inline_spacing=2)
+                for t_ in txt:
+                    t_.set_color(st['fg'])
+                    t_.set_path_effects(_halo(st['bg'], 1.4))
+        except ValueError:
+            pass
+    for line in st['lines']:
+        L = 4.0 * (np.ptp(X) + np.ptp(Y)) + 1.0
+        xs = np.linspace(line.x1 - L * line.dx, line.x1 + L * line.dx, 400)
+        ys = np.linspace(line.y1 - L * line.dy, line.y1 + L * line.dy, 400)
+        la, lb = frame.to_lonlat(xs, ys) if geo else frame.from_calc(xs, ys)
+        col = plots.BOUNDARY_STYLE[line.kind]['color']
+        ax.plot(la, lb, color=col, lw=1.4 if small else 2.0, zorder=6,
+                path_effects=[pe.Stroke(linewidth=2.6 if small else 3.4, foreground='white'), pe.Normal()])
+    for kk, layer in enumerate(st['polys']):
+        gdf = layer['gdf']
+        is_line = gdf.geom_type.str.contains('Line')
+        if (~is_line).any():
+            gdf[~is_line].plot(ax=ax, facecolor=mcolors.to_rgba(layer['face'], layer['alpha']),
+                               edgecolor=layer['edge'], linewidth=layer['width'] * (0.7 if small else 1.0),
+                               aspect=None, zorder=5 + 0.1 * kk)
+        if is_line.any():
+            gdf[is_line].plot(ax=ax, color=layer['edge'], linewidth=layer['width'] * (0.7 if small else 1.0),
+                              aspect=None, zorder=5 + 0.1 * kk)
+    if st['bores']:
+        bx = np.array([b[1] for b in st['bores']])
+        by = np.array([b[2] for b in st['bores']])
+        ba, bb = frame.to_lonlat(bx, by) if geo else frame.from_calc(bx, by)
+        ax.scatter(ba, bb, s=st['marker_size'] * (0.5 if small else 1.0), marker='o', color='black',
+                   edgecolors='white', linewidths=0.5, zorder=10)
+        if st['labels'] and not small and len(st['bores']) <= 40:
+            for (name, _, _), a_, b_ in zip(st['bores'], ba, bb):
+                ax.annotate(name, (a_, b_), xytext=(3, 3), textcoords='offset points', fontsize=5.5,
+                            color=st['fg'], zorder=12, path_effects=_halo(st['bg'], 1.5))
+    towns = st['towns']
+    if towns is not None and len(towns) and geo:
+        t = towns[(towns['Lon'] >= w) & (towns['Lon'] <= e) & (towns['Lat'] >= s) & (towns['Lat'] <= nn)]
+        ax.plot(t['Lon'], t['Lat'], ls='', marker='s', ms=2 if small else 3, mfc='black', mec='white', mew=0.5,
+                zorder=20)
+        if not small:
+            for _, row in t.iterrows():
+                lft = row['Lon'] > w + 0.75 * (e - w)
+                ax.annotate(row['Name'], (row['Lon'], row['Lat']), xytext=(-3 if lft else 3, 3),
+                            textcoords='offset points', ha='right' if lft else 'left', fontsize=6, color='black',
+                            zorder=21, path_effects=_halo('white', 2.0))
+    ax.set_xlim(w, e)
+    ax.set_ylim(s, nn)
+    ax.set_aspect('auto')
+    for sp in ax.spines.values():
+        sp.set_visible(True)
+    span = e - w
+    if geo:
+        dec = 0 if span > 8 else 1 if span > 0.8 else 2 if span > 0.08 else 3
+        fmt = FuncFormatter(lambda v, _, d=dec: f'{v:.{d}f}')
+    else:
+        fmt = FuncFormatter(lambda v, _: f'{v:,.0f}' if span > 20 else f'{v:g}')
+    for axis in (ax.xaxis, ax.yaxis):
+        axis.set_major_locator(MaxNLocator(nbins=3 if small else 5, steps=[1, 2, 2.5, 5, 10]))
+        axis.set_major_formatter(fmt)
+    if small:
+        ax.tick_params(labelsize=6)
+    if ylabels:
+        ax.set_ylabel('Latitude' if geo else 'y', fontsize=7 if small else 8)
+    else:
+        ax.tick_params(labelleft=False)
+    if xlabels and not small:
+        ax.set_xlabel('Longitude' if geo else 'x', fontsize=8)
+    elif not xlabels:
+        ax.tick_params(labelbottom=False)
+    if first:
+        scale_bar(ax, extent, st['scale_corner'], st['fg'], st['bg'], geographic=geo,
+                  unit_factor=1.0 if geo else frame.length_factor)
+        north_arrow(ax, st['north_corner'], st['fg'], st['bg'])
+
+
+# %% the figure
+CB_W, CB_LABEL = 0.32, 1.5      # vertical colour bar width, and room for its ticks and label (cm)
+
+
+def _locator_ratio(region):
+    rk = _km_per_deg_lon(0.5 * (region[2] + region[3])) / 110.57
+    r = (region[3] - region[2]) / max((region[1] - region[0]) * rk, 1e-9)
+    return min(max(r, 0.35), 1.4)
+
+
+def _layout(layout, uncertain, ratio, loc_ratio, width_cm, has_legend_rows):
+    # boxes in cm, (x, y from the top, width, height): maps in the order main, low, high; the locator
+    # (or None); the vertical colour bar; the top-left corner of the legend; and the height of the figure.
+    # The main map (input T and S) always comes first: the large one, the left one or the top one
+    left, right, gap, title_h, ticks = 1.5, 0.3, 0.55, 0.45, 1.25
+    use_loc = loc_ratio is not None
+    out = dict(small=[False, True, True] if (uncertain and layout == MAIN) else [False] * 3)
+    if not uncertain:
+        col_w = 4.2
+        wm = width_cm - left - right - gap - col_w
+        hm = wm * ratio
+        if hm > 13.0:
+            hm, wm = 13.0, 13.0 / ratio
+        xr = left + wm + gap
+        out['maps'] = [(left, title_h, wm, hm)]
+        y = title_h
+        if use_loc:
+            lh = col_w * loc_ratio
+            out['loc'] = (xr, y, col_w, lh)
+            y += lh + 0.6
+        else:
+            out['loc'] = None
+        cb_h = min(max(hm - (y - title_h) - 0.2, 3.0), 6.5)
+        out['cbar'] = (xr, y, CB_W, cb_h)
+        out['legend'] = (xr, y + cb_h + 0.5)
+        bottom = max(title_h + hm + ticks, y + cb_h + 0.5 + 0.45 * has_legend_rows + 0.3)
+        out['fig_h'] = bottom
+        return out
+    if layout == MAIN:
+        wm = 11.2
+        ws = width_cm - left - right - wm - gap
+        hm = wm * ratio
+        if hm > 13.0:
+            hm = 13.0
+            wm = hm / ratio
+            ws = min(width_cm - left - right - wm - gap, 6.0)
+        hs = ws * ratio
+        if 2 * hs + title_h + gap > hm:
+            hs = (hm - title_h - gap) / 2
+            ws = hs / ratio
+        xr = left + wm + gap
+        out['maps'] = [(left, title_h, wm, hm), (xr, title_h, ws, hs), (xr, title_h + hs + title_h + gap, ws, hs)]
+        top = title_h + max(hm, 2 * hs + title_h + gap) + ticks
+        # below: the colour bar (vertical) and legend under the main map, the locator under the small maps
+        lw = ws
+        lh = lw * loc_ratio if use_loc else 0.0
+        strip = max(3.6, lh)
+        out['loc'] = (xr, top, lw, lh) if use_loc else None
+        out['cbar'] = (left, top, CB_W, strip - 0.2)
+        out['legend'] = (left + CB_W + CB_LABEL + 0.4, top)
+        out['fig_h'] = top + strip + 0.2
+        return out
+    if layout == STACK:
+        col_w = 4.4
+        pw = width_cm - left - right - gap - col_w
+        ph = pw * ratio
+        if ph > 7.5:
+            ph, pw = 7.5, 7.5 / ratio
+        out['maps'] = [(left, title_h + i * (ph + title_h + 0.25), pw, ph) for i in range(3)]
+        maps_bottom = title_h + 3 * ph + 2 * (title_h + 0.25) + ticks
+        xr = left + pw + gap
+        col_w = width_cm - right - xr
+        y = title_h
+        if use_loc:
+            lh = col_w * loc_ratio
+            out['loc'] = (xr, y, col_w, lh)
+            y += lh + 0.7
+        else:
+            out['loc'] = None
+        cb_h = min(ph, 6.5)
+        out['cbar'] = (xr, y, CB_W, cb_h)
+        out['legend'] = (xr, y + cb_h + 0.5)
+        out['fig_h'] = max(maps_bottom, y + cb_h + 0.5 + 0.45 * has_legend_rows + 0.3)
+        return out
+    # ROW: main, low, high from left to right, the colour bar at the right end
+    pw = (width_cm - left - right - 2 * gap - (0.35 + CB_W + CB_LABEL)) / 3
+    ph = pw * ratio
+    out['maps'] = [(left + i * (pw + gap), title_h, pw, ph) for i in range(3)]
+    out['cbar'] = (left + 3 * pw + 2 * gap + 0.35, title_h, CB_W, ph)
+    top = title_h + ph + ticks
+    if use_loc:
+        lw = min(3.8, 2.8 / loc_ratio)
+        lh = lw * loc_ratio
+        out['loc'] = (width_cm - right - lw, top, lw, lh)
+    else:
+        out['loc'] = None
+        lh = 0.0
+    out['legend'] = (left, top)
+    out['fig_h'] = top + max(lh, 0.45 * has_legend_rows + 0.3) + 0.2
+    return out
+
+
+def drawdown_figure(main, frame, X, Y, levels, low=None, high=None, titles=('Input T and S', 'Low', 'High'),
+                    dd_unit='m', dd_factor=1.0, cmap_name='YlOrRd', basemap=None, bores=(), lines=(), towns=None,
+                    polys=(), alpha=0.65, layout=MAIN, locator='Country', scale_corner='Bottom right',
+                    north_corner='Top right', labels=False, credit='', contour_labels=True, width_cm=18.0,
+                    marker_size=12, letters=None, letters_pos=None):
+    # main: the map for the input T and S (2D, metres); low and high: the percentile maps, or None.
+    # The main map comes first in every layout. Returns the figure; fig._panels holds the map axes
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    geo = frame.geographic
+    A, B = frame.to_lonlat(X, Y) if geo else frame.from_calc(X, Y)
     extent = plot_extent(frame, X, Y)
     w, e, s, nn = extent
     k = _km_per_deg_lon(0.5 * (s + nn)) / 110.57 if geo else 1.0
-    ratio = (nn - s) / ((e - w) * k)              # height / width of each panel
+    ratio = (nn - s) / ((e - w) * k)
     dark = basemap is not None
     fg, bg = ('white', 'black') if dark else ('black', 'white')
-    line_col = 'white' if dark else '0.15'
+    uncertain = low is not None and high is not None
+    use_locator = geo and locator in ('Country', 'State or province')
+    region = locator_region(extent, locator) if use_locator else None
 
-    stacked = layout == 'Stacked' and n > 1
-    left, right, gap = 1.6, 0.4, 0.5
-    if stacked:
-        pw = width_cm - left - right
-        ph = pw * ratio
-        if ph > 9.0:
-            ph = 9.0
-            pw = ph / ratio
-        rows, cols = n, 1
-    else:
-        pw = (width_cm - left - right - gap * (n - 1)) / n
-        ph = pw * ratio
-        rows, cols = 1, n
-    top_pad, below = 0.7, 2.3
-    fig_h = top_pad + rows * ph + (rows - 1) * (gap + 0.4) + below
+    fields = [main] + ([low, high] if uncertain else [])
+    lv = [v * dd_factor for v in levels]
+    finite = [np.nanmin(f) for f in fields if np.isfinite(f).any()]
+    has_neg = bool(finite) and min(finite) < -lv[0]
+    bounds, cmap, norm = colour_norm(lv, cmap_name, negative=has_neg)
+    style = dict(basemap=basemap, bounds=bounds, cmap=cmap, norm=norm, has_neg=has_neg, alpha=alpha,
+                 line_col='white' if dark else '0.15', fg=fg, bg=bg, contour_labels=contour_labels,
+                 dd_factor=dd_factor, lines=list(lines), polys=list(polys), bores=list(bores), towns=towns,
+                 labels=labels, marker_size=marker_size, scale_corner=scale_corner, north_corner=north_corner)
+
+    handles = [Line2D([], [], ls='', marker='o', mfc='black', mec='0.6', mew=0.6, ms=4, label='Pumping bore')]
+    for kind in sorted({ln.kind for ln in lines}):
+        handles.append(Line2D([], [], color=plots.BOUNDARY_STYLE[kind]['color'], lw=2.0, label=f'{kind} boundary'))
+    if towns is not None and len(towns) and geo:
+        handles.append(Line2D([], [], ls='', marker='s', mfc='black', mec='0.6', mew=0.6, ms=3.5, label='Town'))
+    for layer in polys:
+        if layer['gdf'].geom_type.str.contains('Line').all():
+            handles.append(Line2D([], [], color=layer['edge'], lw=layer['width'], label=layer['label']))
+        else:
+            handles.append(Patch(facecolor=mcolors.to_rgba(layer['face'], layer['alpha']), edgecolor=layer['edge'],
+                                 linewidth=layer['width'], label=layer['label']))
+    if use_locator:
+        handles.append(Patch(facecolor='none', edgecolor=LOCATOR_RED, linewidth=1.0, label='Map extent'))
+
+    lay = _layout(layout, uncertain, ratio, _locator_ratio(region) if use_locator else None, width_cm, len(handles))
+    credit_h = 0.55 if credit else 0.0
+    fig_h = lay['fig_h'] + credit_h
     fig = Figure(figsize=(width_cm * CM, fig_h * CM), dpi=150)
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
     FigureCanvasAgg(fig)
 
-    lv = [v * dd_factor for v in levels]          # levels in metres
-    has_neg = any(np.nanmin(f) < -lv[0] for f in fields if np.isfinite(np.nanmin(f)))
-    bounds, cmap, norm = colour_norm(lv, cmap_name, negative=has_neg)
+    def rect(box):
+        x, y, bw, bh = box
+        return [x / width_cm, 1 - (y + bh) / fig_h, bw / width_cm, bh / fig_h]
 
     axes = []
     with matplotlib.rc_context(plots.STYLE):
         for i, F in enumerate(fields):
-            r, c = (i, 0) if stacked else (0, i)
-            x0 = left + c * (pw + gap)
-            y0 = below + (rows - 1 - r) * (ph + gap + 0.4)
-            ax = fig.add_axes([x0 / width_cm, y0 / fig_h, pw / width_cm, ph / fig_h])
+            box = lay['maps'][i]
+            ax = fig.add_axes(rect(box))
+            small = lay['small'][i]
+            if layout == ROW and uncertain:
+                ylab, xlab = i == 0, True
+            elif layout == STACK and uncertain:
+                ylab, xlab = True, i == 2
+            else:
+                ylab, xlab = not small, True
+            _panel(ax, F, A, B, extent, frame, X, Y, style, small=small, first=(i == 0), ylabels=ylab, xlabels=xlab)
+            ax.set_title(titles[i], loc='center', fontsize=7 if small else 8, pad=3)
             axes.append(ax)
-            if dark:
-                img, (iw, ie, is_, in_) = basemap
-                ax.imshow(img, extent=(iw, ie, is_, in_), origin='upper', aspect='auto', interpolation='bilinear',
-                          zorder=0)
-            elif geo and extent_width_km(extent) > 100:
-                ne = natural_earth(extent)
-                if len(ne):
-                    ne.plot(ax=ax, facecolor='none', edgecolor='0.7', linewidth=0.4, aspect=None, zorder=1)
-            Fm = np.ma.masked_invalid(F)
-            if has_neg:
-                ax.contourf(A, B, Fm, levels=bounds, cmap=cmap, norm=norm, alpha=alpha, extend='both', zorder=2)
-            else:
-                ax.contourf(A, B, Fm, levels=bounds + [max(np.nanmax(F), bounds[-1]) * 2 + 1], cmap=cmap, norm=norm,
-                            alpha=alpha, zorder=2)
-            cl = sorted(set(bounds))
-            try:
-                cs = ax.contour(A, B, Fm, levels=cl, colors=line_col, linewidths=0.5, zorder=3)
-                if contour_labels and cs.allsegs and any(len(sg) for sg in cs.allsegs):
-                    txt = ax.clabel(cs, fmt=lambda v: f'{v / dd_factor:g}', fontsize=6, inline=True,
-                                    inline_spacing=2)
-                    for t_ in txt:
-                        t_.set_color(fg)
-                        t_.set_path_effects(_halo(bg, 1.6))
-            except ValueError:
-                pass
-            # boundaries: the infinite line, clipped by the axes
-            for line in lines:
-                L = 4.0 * (np.ptp(X) + np.ptp(Y)) + 1.0
-                xs = np.linspace(line.x1 - L * line.dx, line.x1 + L * line.dx, 400)
-                ys = np.linspace(line.y1 - L * line.dy, line.y1 + L * line.dy, 400)
-                la, lb = frame.to_lonlat(xs, ys) if geo else frame.from_calc(xs, ys)
-                st = plots.BOUNDARY_STYLE[line.kind]
-                ax.plot(la, lb, color=st['color'], lw=2.0, zorder=6,
-                        path_effects=[pe.Stroke(linewidth=3.4, foreground='white'), pe.Normal()])
-            if bores:
-                bx = np.array([b[1] for b in bores])
-                by = np.array([b[2] for b in bores])
-                ba, bb = frame.to_lonlat(bx, by) if geo else frame.from_calc(bx, by)
-                ax.scatter(ba, bb, s=marker_size, marker='o', color='black', edgecolors='white', linewidths=0.6,
-                           zorder=10)
-                if labels and len(bores) <= 40:
-                    for (name, _, _), a_, b_ in zip(bores, ba, bb):
-                        ax.annotate(name, (a_, b_), xytext=(3, 3), textcoords='offset points', fontsize=5.5,
-                                    color=fg, zorder=12, path_effects=_halo(bg, 1.5))
-            for kk, layer in enumerate(polys):
-                gdf = layer['gdf']
-                is_line = gdf.geom_type.str.contains('Line')
-                if (~is_line).any():
-                    gdf[~is_line].plot(ax=ax, facecolor=mcolors.to_rgba(layer['face'], layer['alpha']),
-                                       edgecolor=layer['edge'], linewidth=layer['width'], aspect=None,
-                                       zorder=5 + 0.1 * kk)
-                if is_line.any():
-                    gdf[is_line].plot(ax=ax, color=layer['edge'], linewidth=layer['width'], aspect=None,
-                                      zorder=5 + 0.1 * kk)
-            n_towns = 0
-            if towns is not None and len(towns) and geo:
-                t = towns[(towns['Lon'] >= w) & (towns['Lon'] <= e) & (towns['Lat'] >= s) & (towns['Lat'] <= nn)]
-                n_towns = len(t)
-                ax.plot(t['Lon'], t['Lat'], ls='', marker='s', ms=3, mfc='black', mec='white', mew=0.6, zorder=20)
-                for _, row in t.iterrows():
-                    lft = row['Lon'] > w + 0.75 * (e - w)
-                    ax.annotate(row['Name'], (row['Lon'], row['Lat']), xytext=(-3 if lft else 3, 3),
-                                textcoords='offset points', ha='right' if lft else 'left', fontsize=6,
-                                color='black', zorder=21, path_effects=_halo('white', 2.0))
-            ax.set_xlim(w, e)
-            ax.set_ylim(s, nn)
-            ax.set_aspect('auto')
-            for sp in ax.spines.values():
-                sp.set_visible(True)
-            span = e - w
-            if geo:
-                dec = 0 if span > 8 else 1 if span > 0.8 else 2 if span > 0.08 else 3
-                fmt = FuncFormatter(lambda v, _, d=dec: f'{v:.{d}f}')
-            else:
-                fmt = FuncFormatter(lambda v, _: f'{v:,.0f}' if span > 20 else f'{v:g}')
-            for axis in (ax.xaxis, ax.yaxis):
-                axis.set_major_locator(MaxNLocator(nbins=3 if (n > 1 and not stacked) else 5,
-                                                   steps=[1, 2, 2.5, 5, 10]))
-                axis.set_major_formatter(fmt)
-            if c == 0:
-                ax.set_ylabel('Latitude' if geo else 'y')
-            else:
-                ax.tick_params(labelleft=False)
-            if r == rows - 1:
-                ax.set_xlabel('Longitude' if geo else 'x')
-            else:
-                ax.tick_params(labelbottom=False)
-            ax.set_title(titles[i], loc='left', fontsize=8, pad=3)
-            if i == 0:
-                scale_bar(ax, extent, scale_corner, fg, bg, geographic=geo,
-                          unit_factor=1.0 if geo else frame.length_factor)
-                north_arrow(ax, north_corner, fg, bg)
-
-        # colour bar and legend below the panels
-        cax = fig.add_axes([left / width_cm, 0.75 / fig_h, 0.45 * (width_cm - left - right) / width_cm,
-                            0.28 / fig_h])
+        if use_locator and lay['loc'] is not None:
+            draw_locator(fig.add_axes(rect(lay['loc'])), extent, region)
+        cax = fig.add_axes(rect(lay['cbar']))
         sm = matplotlib.cm.ScalarMappable(norm=norm, cmap=cmap)
         if has_neg:
-            cb = fig.colorbar(sm, cax=cax, orientation='horizontal', extend='both')
-            shown = bounds
+            cb = fig.colorbar(sm, cax=cax, orientation='vertical', extend='both')
         else:
-            # the last band is everything above the highest level
             top = bounds[-1] + (bounds[-1] - bounds[-2] if len(bounds) > 1 else bounds[-1])
-            cb = fig.colorbar(sm, cax=cax, orientation='horizontal', boundaries=bounds + [top],
-                              values=bounds, spacing='uniform')
-            shown = bounds
-        cb.set_ticks(shown)
-        cb.set_ticklabels([f'{v / dd_factor:g}' for v in shown])
+            cb = fig.colorbar(sm, cax=cax, orientation='vertical', boundaries=bounds + [top], values=bounds,
+                              spacing='uniform')
+        cb.set_ticks(bounds)
+        cb.set_ticklabels([f'{v / dd_factor:g}' for v in bounds])
         cb.ax.tick_params(labelsize=7)
-        cb.set_label(f'Drawdown ({dd_unit})' + ('; negative is a rise' if has_neg else ''), fontsize=8)
-        handles = [Line2D([], [], ls='', marker='o', mfc='black', mec='0.6', mew=0.6, ms=4, label='Pumping bore')]
-        for kind in sorted({ln.kind for ln in lines}):
-            handles.append(Line2D([], [], color=plots.BOUNDARY_STYLE[kind]['color'], lw=2.0,
-                                  label=f'{kind} boundary'))
-        if towns is not None and len(towns) and geo:
-            handles.append(Line2D([], [], ls='', marker='s', mfc='black', mec='0.6', mew=0.6, ms=3.5, label='Town'))
-        for layer in polys:
-            if layer['gdf'].geom_type.str.contains('Line').all():
-                handles.append(Line2D([], [], color=layer['edge'], lw=layer['width'], label=layer['label']))
-            else:
-                handles.append(Patch(facecolor=mcolors.to_rgba(layer['face'], layer['alpha']),
-                                     edgecolor=layer['edge'], linewidth=layer['width'], label=layer['label']))
-        fig.legend(handles=handles, loc='lower left',
-                   bbox_to_anchor=((left + 0.52 * (width_cm - left - right)) / width_cm, 0.35 / fig_h),
-                   ncols=2 if len(handles) > 3 else 1, fontsize=7, borderaxespad=0, handlelength=1.6)
+        cb.set_label(f'Drawdown ({dd_unit})' + ('\nnegative is a rise' if has_neg else ''), fontsize=8)
+        lx, ly = lay['legend']
+        fig.legend(handles=handles, loc='upper left', bbox_to_anchor=(lx / width_cm, 1 - ly / fig_h), ncols=1,
+                   fontsize=7, borderaxespad=0, handlelength=1.6, labelspacing=0.5)
         if credit:
-            fig.text(0.99, 0.12 / fig_h, credit, ha='right', va='bottom', fontsize=5, color='0.45')
+            import textwrap
+            half = max(40, len(credit) // 2 + 10)
+            fig.text(1.5 / width_cm, 0.1 / fig_h, textwrap.fill(credit, half), ha='left', va='bottom', fontsize=5,
+                     color='0.45', linespacing=1.3)
+        if len(axes) > 1:
+            plots.panel_letters(axes, letters, letters_pos or plots.PANEL_LABEL_POS[0])
+    fig._panels = axes
     return fig
