@@ -60,6 +60,32 @@ STYLE = {
 plt.rcParams.update(STYLE)
 
 
+# %% panel letters (as in the Hydrochem Workbench)
+PANEL_LABELS = {'(a)': '({})', 'a)': '{})', 'a': '{}', 'a.': '{}.', 'A': '{}'}
+PANEL_LABEL_POS = ['Top left, inside the panel', 'Top right, inside the panel',
+                   'Top left, above the panel', 'Top right, above the panel']
+
+
+def panel_letters(axs, style=None, pos=PANEL_LABEL_POS[0], size=9.0):
+    # style is a key of PANEL_LABELS (None for no letters). Inside: on a light backing so it stays
+    # readable over data or imagery
+    if not style or style not in PANEL_LABELS:
+        return
+    right = 'right' in pos
+    inside = 'inside' in pos
+    for k, ax in enumerate(axs):
+        letter = chr(ord('a') + k)
+        if style == 'A':
+            letter = letter.upper()
+        text = PANEL_LABELS[style].format(letter)
+        if inside:
+            x, y, va = (0.96 if right else 0.04), 0.95, 'top'
+        else:
+            x, y, va = (1.0 if right else 0.0), 1.02, 'bottom'
+        ax.text(x, y, text, transform=ax.transAxes, ha='right' if right else 'left', va=va, fontsize=size,
+                zorder=40, bbox=dict(fc='white', ec='none', pad=1.2, alpha=0.85) if inside else None)
+
+
 # %% badge
 def add_badge(fig, x, y, transform):
     # 'Made using HydroTHEIS, Dylan Irvine' with the app icon, right-aligned at (x, y). Text only if the icon is missing
@@ -258,6 +284,7 @@ def time_series(times, results, names, time_unit, time_factor, dd_unit, dd_facto
         axq.tick_params(labelbottom=False)
         axq.axhline(0, color='0.5', lw=0.5)
     fig.legend(handles=handles, loc='upper left', bbox_to_anchor=(0.74, 0.64 if with_q else 0.92))
+    fig._panels = [axq, ax] if with_q else [ax]
     return fig
 
 

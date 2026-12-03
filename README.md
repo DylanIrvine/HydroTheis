@@ -12,27 +12,38 @@ HydroPOINT, HydroSTITCH, HydroCAPTURE and the Hydrochem Workbench.
 
 ## Using it
 
+The set-up is in the sidebar; the pumping rates and the outputs are in the main window. Everything updates
+as you change it (results are cached, so changing a map colour does not recalculate anything).
+
+Sidebar:
+
 1. **Coordinates.** Decimal degrees (calculated in the UTM zone at the centre of the bores), projected
    eastings and northings in metres (UTM, MGA GDA2020 or GDA94, NAD83 UTM, ETRS89 UTM, British National
    Grid, NZTM, or any EPSG code in metres), or local x and y (no map background).
-2. **Bores.** Type them in, or upload a CSV or Excel file with a name and two coordinate columns. A
-   file with `Year_1 ... Year_N` columns (one row per bore) also loads the pumping schedule. Bore radius
-   sets the closest distance used.
+2. **Pumping bore locations.** Type them in, or upload a CSV or Excel file with a name and two coordinate
+   columns. A file with `Year_1 ... Year_N` columns (one row per bore) also loads the pumping schedule.
+   Bore radius sets the closest distance used.
 3. **Pumping.** Rate units are a volume (L, kL, m³, ML, GL, US gal, ft³, acre-ft) per a time (s, min,
-   h, d, yr). Either step changes (each row is a bore, the time the rate starts and the rate; it holds
-   until the next row for that bore; 0 stops it), typed or uploaded, or a repeating season (the same
-   months each year for a number of years). Negative rates are injection.
-4. **Aquifer and uncertainty.** T directly or as K × b; S directly or as Ss × b. Each can be fixed, a
-   median with low and high values at the chosen percentiles, or a median with a factor (× and ÷).
-   T and S are sampled independently by default, or with a chosen correlation. Optional Jacob (1944)
-   correction for an unconfined aquifer.
-5. **Boundaries (optional).** Up to two straight lines, no-flow or constant-head.
-6. **Outputs.** Up to three time-series points on one plot, a cross section at up to six times, and
-   maps at one time: the low percentile, the input (median) T and S (or the 50th percentile), and the
-   high percentile.
-7. **Run**, then adjust the map display (satellite imagery or plain, colours, contour levels, layout,
-   towns, up to three polygon or line layers) without running again, and download the workbook,
-   GeoTIFFs and figures.
+   h, d, yr). Step changes (with the unit of the start times) or a repeating season (months and years).
+4. **Aquifer and uncertainty.** The percentiles; T directly or as K × b; S directly or as Ss × b. Each
+   can be fixed, a median with low and high values at the percentiles, or a median with a factor. The
+   distributions are not cut off at the low and high values. Number of samples, seed, and an optional
+   correlation between ln T and ln S.
+5. **Unconfined aquifer.** Optional Jacob (1944) correction.
+6. **Boundaries.** Up to two straight lines, no-flow or constant-head.
+
+Main window:
+
+- **Pumping schedule.** The step-change table (typed or uploaded) or the seasonal rate for each bore.
+- **Figure options.** Drawdown unit, the middle line and map (input T and S or the 50th percentile), panel
+  letters and their position, download resolution.
+- **Time series** at up to three points on one plot, with the total pumping above.
+- **Cross section** at up to six times.
+- **Maps** at a chosen time: by default the middle map large with the low and high percentile maps
+  smaller beside it, a locator map of the country (or state) and the colour bar; or three equal maps side
+  by side or stacked. Satellite imagery or plain, colours, contour levels, towns and up to three polygon
+  or line files.
+- **Downloads.** Each figure as a PNG; a workbook; a GeoTIFF of each map; or everything as a zip.
 
 ## Method notes
 
